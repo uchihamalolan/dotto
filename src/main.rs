@@ -29,6 +29,7 @@ fn main() -> Result<()> {
             pull,
             copy_from,
         } => commands::init::run(&mut app, repository, profile, pull, copy_from),
+        Action::Profile { action } => commands::profile::run(&app, action),
         Action::Add { paths } => commands::add::run(&app, paths),
         Action::Remove { paths } => commands::remove::run(&app, paths),
         Action::Brew { action } => commands::brew::run(&app, action),

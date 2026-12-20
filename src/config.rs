@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::{
     env, fs,
@@ -10,11 +11,21 @@ use std::{
 struct Config {
     profile: String,
 }
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Serialize, Default)]
+pub struct Checkpoints {
+    pub profiles: BTreeMap<String, State>,
+}
+
+#[derive(Deserialize, Serialize, Default)]
 pub struct State {
     pub commit: String,
     #[serde(default)]
     pub pending: String,
+    #[serde(default)]
+    pub switched: bool,
+    // Old profile name -> tree ID approved for removal on the next push.
+    #[serde(default)]
+    pub retired: BTreeMap<String, String>,
 }
 pub struct App {
     pub home: PathBuf,
@@ -65,23 +76,78 @@ impl App {
     pub fn profile(&self) -> PathBuf {
         self.repo.join(self.prefix())
     }
-    pub fn baseline(&self) -> Result<State> {
-        let state: State = toml_edit::de::from_str(&fs::read_to_string(&self.state)?)?;
-        for s in [&state.commit, &state.pending] {
-            ensure!(
-                s.is_empty()
-                    || matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit()),
-                "invalid state"
-            )
+    pub fn checkpoints(&self) -> Result<Checkpoints> {
+        let text = fs::read_to_string(&self.state)?;
+        let states: Checkpoints = if text
+            .parse::<toml_edit::DocumentMut>()?
+            .contains_key("profiles")
+        {
+            toml_edit::de::from_str(&text)?
+        } else {
+            // Pre-profile versions stored only the active profile's checkpoint.
+            let mut states = Checkpoints::default();
+            states
+                .profiles
+                .insert(self.name.clone(), toml_edit::de::from_str(&text)?);
+            states
+        };
+        for (name, state) in &states.profiles {
+            valid(name)?;
+            for retired in state.retired.keys() {
+                valid(retired)?;
+                ensure!(retired != name, "invalid profile removal");
+            }
+            for id in [&state.commit, &state.pending]
+                .into_iter()
+                .chain(state.retired.values())
+            {
+                ensure!(
+                    id.is_empty()
+                        || matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "invalid state"
+                );
+            }
         }
-        Ok(state)
+        Ok(states)
     }
-    pub fn save(&self, commit: &str, pending: &str) -> Result<()> {
+    pub fn baseline(&self) -> Result<State> {
+        Ok(self
+            .checkpoints()?
+            .profiles
+            .remove(&self.name)
+            .unwrap_or_default())
+    }
+    pub fn save_checkpoints(&self, states: &Checkpoints) -> Result<()> {
         write(
             &self.state,
-            format!("commit = \"{commit}\"\npending = \"{pending}\"\n").as_bytes(),
+            toml_edit::ser::to_string(states)?.as_bytes(),
             0o600,
         )
+    }
+    pub fn save(&self, commit: &str, pending: &str, published: bool) -> Result<()> {
+        let mut states = if self.state.try_exists()? {
+            self.checkpoints()?
+        } else {
+            Checkpoints::default()
+        };
+        let state = states.profiles.entry(self.name.clone()).or_default();
+        state.commit = commit.into();
+        state.pending = pending.into();
+        if published {
+            state.retired.clear();
+        }
+        if pending.is_empty() {
+            state.switched = false;
+        }
+        let simple = state.retired.is_empty() && !state.switched;
+        if simple && states.profiles.len() == 1 {
+            return write(
+                &self.state,
+                format!("commit = \"{commit}\"\npending = \"{pending}\"\n").as_bytes(),
+                0o600,
+            );
+        }
+        self.save_checkpoints(&states)
     }
 }
 pub fn valid(s: &str) -> Result<()> {

@@ -21,6 +21,11 @@ pub enum Action {
         #[arg(long, requires = "profile")]
         copy_from: Option<String>,
     },
+    /// Choose or manage profiles in the local checkout
+    Profile {
+        #[command(subcommand)]
+        action: Option<Profile>,
+    },
     /// Track home paths or quoted globs
     Add {
         #[arg(required = true)]
@@ -56,5 +61,28 @@ pub enum Packages {
         #[arg(long, conflicts_with = "packages")]
         all: bool,
         packages: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum Profile {
+    /// List profiles and mark the active one
+    List,
+    /// Print the active name
+    Current,
+    /// Select a profile without restoring files
+    Switch { name: String },
+    /// Create an empty profile without switching
+    Create { name: String },
+    /// Duplicate a profile without switching
+    Copy { source: String, name: String },
+    /// Rename a profile locally
+    Rename { old: String, new: String },
+    /// Remove an inactive profile, keeping a local backup
+    Delete {
+        name: String,
+        /// Skip interactive confirmation
+        #[arg(long, short)]
+        yes: bool,
     },
 }

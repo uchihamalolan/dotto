@@ -93,6 +93,41 @@ other machines. If you skipped restoration of an existing profile, run
 `dotto pull` before the first push. If restoration failed after initialization,
 resolve the error and retry `dotto pull`.
 
+## Profiles
+
+Run `dotto profile` to open the picker. Type to filter and press Enter to
+switch. The current profile is marked with `*` and selected initially.
+Use `dotto profile list` to see the local checkout or `dotto profile current`
+to print just the active name.
+
+To start a macOS profile from an existing default profile, run
+
+```sh
+dotto profile copy default macos
+dotto profile switch macos
+dotto status
+```
+
+Skip the copy if `macos` already exists. For an empty profile, use
+`dotto profile create macos` instead of copying. Neither command switches
+profiles. Copy includes the checkout's tracking rules, Brewfile and saved
+files. Run `dotto push` from the new profile to publish it with the current
+contents of tracked home files.
+
+Switching leaves home files and pending profile edits in place. Each profile
+has its own sync history. Run `dotto pull` to restore the selected profile.
+On the first pull after switching, Dotto asks before replacing different
+home files and backs up replacements. Finish any interrupted pull before
+changing profiles.
+
+- `dotto profile rename old new` keeps the active selection if you rename
+  it. Push from `new` to publish the rename.
+- `dotto profile delete old` requires an inactive profile and confirmation
+  (or `--yes`). It moves the profile to a local backup beside the checkout
+  and prints the backup path. Push from the profile active at deletion
+  to publish the removal. Home files stay in place.
+- Use `--dry-run` to preview changes. Only `dotto push` publishes them.
+
 ## Tracking files
 
 Paths are relative to your home directory. Absolute paths inside it also work.
@@ -163,7 +198,7 @@ or Esc to cancel. Set `NO_COLOR=1` for plain prompts.
 | Default path | Purpose |
 | --- | --- |
 | ~/.config/dotto/dotto.toml | Selected profile |
-| ~/.local/state/dotto/state.toml | Last synchronized commit and pending pull |
+| ~/.local/state/dotto/state.toml | Per-profile sync history, interrupted pulls and pending removals |
 | ~/.local/share/dotto/repo/profiles/NAME/ | dotto.toml, Brewfile and home/ |
 
 Absolute XDG_CONFIG_HOME, XDG_STATE_HOME and XDG_DATA_HOME override the

@@ -24,7 +24,7 @@ pub fn run(app: &App, overwrite: bool) -> Result<()> {
     if app.dry {
         return Ok(());
     }
-    app.save(&history.state.commit, &history.target)?;
+    app.save(&history.state.commit, &history.target, false)?;
     // Git's fast-forward can retain a staged version identical to the target.
     for name in META {
         if local.get(name) == history.remote.get(name)
@@ -52,7 +52,7 @@ pub fn run(app: &App, overwrite: bool) -> Result<()> {
     }
     history.advance(app)?;
     restore(todo)?;
-    app.save(&history.target, "")?;
+    app.save(&history.target, "", false)?;
     println!("Pulled {}", app.name);
     Ok(())
 }

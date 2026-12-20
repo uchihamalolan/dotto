@@ -49,44 +49,66 @@ pub fn run(app: &App) -> Result<()> {
             );
         }
     }
+    for old in history.state.retired.keys() {
+        let path = format!("profiles/{old}");
+        ensure!(
+            git(repo, &["diff", "--cached", "--name-only", "--", &path])?.is_empty(),
+            "staged changes in {old}"
+        );
+    }
     if app.dry {
         return Ok(());
     }
     history.advance(app)?;
-    publish(app, &local, &changed, &history.branch)
+    publish(app, &local, &changed, &history)
 }
 
-fn publish(app: &App, local: &Tree, changed: &[String], branch: &str) -> Result<()> {
+fn publish(app: &App, local: &Tree, changed: &[String], history: &History) -> Result<()> {
     let repo = &app.repo;
-    if !changed.is_empty() {
-        let mut paths = vec![];
-        for key in changed {
-            let path = app.profile().join(key);
-            safe(&path)?;
-            if key.starts_with("home/") {
-                if let Some(file) = local.get(key) {
-                    file.save(&path)?
-                } else if path.try_exists()? {
-                    fs::remove_file(&path)?
-                }
+    let mut paths = vec![];
+    for key in changed {
+        let path = app.profile().join(key);
+        safe(&path)?;
+        if key.starts_with("home/") {
+            if let Some(file) = local.get(key) {
+                file.save(&path)?
+            } else if path.try_exists()? {
+                fs::remove_file(&path)?
             }
-            paths.push(format!("{}/{key}", app.prefix()));
         }
-        let mut args = vec!["add", "--force", "--all", "--"];
-        args.extend(paths.iter().map(String::as_str));
+        paths.push(format!("{}/{key}", app.prefix()));
+    }
+    let mut args = vec!["add", "--force", "--all", "--"];
+    args.extend(paths.iter().map(String::as_str));
+    if !paths.is_empty() {
         git(repo, &args)?;
+    }
+    // Commit only the explicitly retired paths alongside the active profile.
+    // A retry after a rejected push may already have committed the removal.
+    for old in history.state.retired.keys() {
+        let path = format!("profiles/{old}");
+        if !rev(repo, &format!("HEAD:{path}"))?.is_empty() {
+            ensure!(
+                !repo.join(&path).try_exists()?,
+                "profile reappeared before removal"
+            );
+            paths.push(path);
+        }
+    }
+    if !paths.is_empty() {
         let msg = format!("Sync {} profile", app.name);
         let mut args = vec!["commit", "--only", "-m", &msg, "--"];
         args.extend(paths.iter().map(String::as_str));
         git(repo, &args)?;
     }
+    let branch = &history.branch;
     let id = rev(repo, "HEAD")?;
     ensure!(!id.is_empty(), "nothing to publish");
     git(
         repo,
         &["push", "-u", "origin", &format!("HEAD:refs/heads/{branch}")],
     )?;
-    app.save(&id, "")?;
+    app.save(&id, "", true)?;
     println!("Published {}", app.name);
     Ok(())
 }

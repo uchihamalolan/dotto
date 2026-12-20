@@ -5,36 +5,6 @@ use crate::{
 use anyhow::{Result, bail, ensure};
 use std::{fs, path::Path};
 
-const DEFAULT: &[u8] =
-    b"[files]\ninclude = []\nexclude = [\"**/*.log\", \"**/.env\", \"**/cache/**\"]\n";
-fn create(app: &App, copy: Option<String>) -> Result<()> {
-    let p = app.profile();
-    if let Some(name) = copy {
-        valid(&name)?;
-        let from = app.repo.join("profiles").join(name);
-        safe(&from)?;
-        ensure!(from.join("dotto.toml").is_file(), "unknown source profile");
-        for item in walkdir::WalkDir::new(&from) {
-            let e = item?;
-            let rel = e.path().strip_prefix(&from)?;
-            ensure!(!e.file_type().is_symlink(), "symlink in profile");
-            if e.file_type().is_file()
-                && (rel.starts_with("home")
-                    || rel == Path::new("Brewfile")
-                    || rel == Path::new("dotto.toml"))
-            {
-                let dest = p.join(rel);
-                fs::create_dir_all(dest.parent().unwrap())?;
-                fs::copy(e.path(), dest)?;
-            }
-        }
-    } else {
-        write(&p.join("dotto.toml"), DEFAULT, 0o600)?;
-        write(&p.join("Brewfile"), b"", 0o600)?;
-    }
-    fs::create_dir_all(p.join("home"))?;
-    Ok(())
-}
 pub fn run(
     app: &mut App,
     mut url: String,
@@ -68,23 +38,7 @@ pub fn run(
     }
     let prepared = (|| -> Result<()> {
         git::clone(&url, &app.repo, false)?;
-        let root = app.repo.join("profiles");
-        safe(&root)?;
-        let mut names = vec![];
-        if root.try_exists()? {
-            for e in fs::read_dir(root)? {
-                let e = e?;
-                if e.file_type()?.is_dir() {
-                    let n = e
-                        .file_name()
-                        .into_string()
-                        .map_err(|_| anyhow::anyhow!("invalid profile"))?;
-                    valid(&n)?;
-                    names.push(n)
-                }
-            }
-        }
-        names.sort();
+        let names = super::profile::names(app)?;
         let ask = profile.is_none() && ui::interactive();
         app.name = if let Some(n) = profile {
             n
@@ -113,7 +67,7 @@ pub fn run(
             ensure!(copy.is_none(), "profile already exists")
         } else {
             ensure!(!app.profile().try_exists()?, "profile name collision");
-            create(app, copy)?
+            super::profile::create(app, &app.profile(), copy)?
         }
         safe(&app.profile().join("dotto.toml"))?;
         ensure!(
@@ -132,7 +86,7 @@ pub fn run(
     if !app.dry {
         fs::rename(&app.repo, &dest)?;
         app.repo = dest;
-        app.save("", "")?;
+        app.save("", "", false)?;
         write(
             &app.cfg,
             format!("profile = \"{}\"\n", app.name).as_bytes(),

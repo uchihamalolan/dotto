@@ -299,6 +299,7 @@ fn interrupted_pull_and_concurrent_changes() {
     fs::write(l.home("b").join("state/dotto/state.toml"), &state).unwrap();
     fs::write(l.home("b").join("one"), "second").unwrap();
     l.fail("b", &["push"]);
+    l.fail("b", &["profile", "rename", "default", "macos"]);
     l.ok("b", &["pull", "--dry-run"]);
     assert_eq!(l.state("b"), state);
     l.ok("b", &["pull"]);
@@ -368,4 +369,143 @@ fn identical_config_and_copy_restore() {
         fs::read_to_string(l.home("c").join("example")).unwrap(),
         "same"
     );
+}
+
+#[test]
+fn profile_lifecycle() {
+    let l = Lab::new();
+    l.init("a");
+    let home = l.home("a");
+    let file = home.join("settings");
+    fs::write(&file, "one").unwrap();
+    l.ok("a", &["add", "settings"]);
+    l.ok("a", &["push"]);
+    let profiles = l.profile("a").parent().unwrap().to_owned();
+    l.ok("a", &["profile", "create", "work"]);
+    l.ok("a", &["profile", "copy", "default", "macos"]);
+    assert_eq!(
+        l.ok("a", &["profile", "list"]),
+        "* default\n  macos\n  work\n"
+    );
+    assert_eq!(
+        fs::read(profiles.join("macos/home/settings")).unwrap(),
+        b"one"
+    );
+    l.ok("a", &["add", "pending"]);
+    fs::write(&file, "local").unwrap();
+    l.ok("a", &["profile", "switch", "macos"]);
+    assert_eq!(l.ok("a", &["profile", "current"]), "macos\n");
+    assert_eq!(fs::read(&file).unwrap(), b"local");
+    l.ok("a", &["push"]);
+    l.ok("a", &["profile", "switch", "default"]);
+    assert!(
+        fs::read_to_string(l.profile("a").join("dotto.toml"))
+            .unwrap()
+            .contains("pending")
+    );
+    l.fail("a", &["pull"]);
+    l.ok("a", &["pull", "--overwrite"]);
+    assert_eq!(fs::read(&file).unwrap(), b"one");
+    assert_eq!(fs::read(home.join("settings.bak")).unwrap(), b"local");
+    l.ok("a", &["profile", "rename", "default", "personal"]);
+    assert_eq!(l.ok("a", &["profile", "current"]), "personal\n");
+    l.init("b");
+    assert_eq!(l.ok("b", &["profile", "list"]), "* default\n  macos\n");
+    l.ok("a", &["push"]);
+    l.ok("a", &["profile", "delete", "macos", "--yes"]);
+    assert!(
+        l.ok("a", &["status"])
+            .contains("Pending removal of profile macos")
+    );
+    l.ok("a", &["push"]);
+    l.ok(
+        "c",
+        &[
+            "init",
+            l.remote.to_str().unwrap(),
+            "--profile",
+            "personal",
+            "--pull",
+        ],
+    );
+    assert_eq!(l.ok("c", &["profile", "list"]), "* personal\n");
+    assert_eq!(fs::read(l.home("c").join("settings")).unwrap(), b"one");
+}
+
+#[test]
+fn profile_guards_and_previews() {
+    let l = Lab::new();
+    l.init("a");
+    l.ok("a", &["profile", "create", "second"]);
+    let before = l.state("a");
+    for args in [
+        &["profile", "create", "other", "--dry-run"][..],
+        &["profile", "copy", "second", "other", "--dry-run"],
+        &["profile", "delete", "second", "--dry-run"],
+        &["profile", "rename", "default", "other", "--dry-run"],
+        &["profile", "switch", "second", "--dry-run"],
+    ] {
+        l.ok("a", args);
+    }
+    assert_eq!(l.state("a"), before);
+    assert_eq!(l.ok("a", &["profile", "list"]), "* default\n  second\n");
+    for args in [
+        &["profile", "delete", "default", "--yes"][..],
+        &["profile", "delete", "second"],
+        &["profile", "copy", "second", "default"],
+        &["profile", "rename", "second", "default"],
+        &["profile", "switch", "missing"],
+        &["profile", "create", "../bad"],
+        &["profile"],
+    ] {
+        l.fail("a", args);
+    }
+    l.ok("a", &["profile", "rename", "second", "third"]);
+    l.ok("a", &["profile", "delete", "third", "--yes"]);
+    assert_eq!(l.ok("a", &["profile", "list"]), "* default\n");
+}
+
+#[test]
+fn profile_removal_rejects_concurrent_remote_changes() {
+    let l = Lab::new();
+    l.init("a");
+    l.ok("a", &["push"]);
+    l.fresh("b");
+    l.ok("a", &["profile", "rename", "default", "macos"]);
+    l.ok("b", &["add", "new"]);
+    l.ok("b", &["push"]);
+    l.fail("a", &["push"]);
+    l.fresh("c");
+    assert!(
+        fs::read_to_string(l.profile("c").join("dotto.toml"))
+            .unwrap()
+            .contains("new")
+    );
+}
+
+#[test]
+fn profile_rename_can_retry_failed_push() {
+    let l = Lab::new();
+    l.init("a");
+    l.ok("a", &["push"]);
+    l.ok("a", &["profile", "rename", "default", "macos"]);
+    let hook = l.remote.join("hooks/pre-receive");
+    executable(&hook, "#!/bin/sh\nexit 1\n");
+    l.fail("a", &["push"]);
+    fs::remove_file(hook).unwrap();
+    l.ok("a", &["push"]);
+    l.ok("b", &["init", l.remote.to_str().unwrap()]);
+    assert_eq!(l.ok("b", &["profile", "list"]), "* macos\n");
+}
+
+#[test]
+fn profile_copy_refuses_symlinks_without_leaving_partial_files() {
+    let l = Lab::new();
+    l.init("a");
+    let link = l.profile("a").join("home/link");
+    std::os::unix::fs::symlink(l.home("a"), &link).unwrap();
+    l.fail("a", &["profile", "copy", "default", "work"]);
+    assert_eq!(l.ok("a", &["profile", "list"]), "* default\n");
+    fs::remove_file(link).unwrap();
+    l.ok("a", &["profile", "copy", "default", "work"]);
 }

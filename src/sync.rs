@@ -65,6 +65,26 @@ impl History {
         } else {
             Rc::new(tree(app, source, &target)?)
         };
+        for (old, expected) in &state.retired {
+            let path = format!("profiles/{old}");
+            safe(&repo.join(&path))?;
+            ensure!(
+                !repo.join(&path).try_exists()?,
+                "profile {old} reappeared before removal"
+            );
+            let incoming = if target.is_empty() {
+                String::new()
+            } else {
+                rev(source, &format!("{target}:{path}"))?
+            };
+            let current = rev(repo, &format!("HEAD:{path}"))?;
+            ensure!(
+                !expected.is_empty()
+                    && (incoming.is_empty() || incoming == *expected)
+                    && (current.is_empty() || current == *expected),
+                "profile {old} changed since removal"
+            );
+        }
         let seed = if committed.is_empty() {
             initial_tree(app)?
         } else {
@@ -105,6 +125,9 @@ impl History {
     }
 
     pub fn report_pending(&self) {
+        for name in self.state.retired.keys() {
+            println!("Pending removal of profile {name}");
+        }
         if !self.state.pending.is_empty() {
             println!("Interrupted pull of {}, retry pull", self.state.pending);
         }
@@ -133,6 +156,7 @@ pub fn preview(app: &App, output: Output) -> Result<()> {
         )?;
     }
     if history.state.pending.is_empty()
+        && history.state.retired.is_empty()
         && changed.is_empty()
         && incoming.is_empty()
         && todo.is_empty()
@@ -223,10 +247,10 @@ impl History {
                 None
             };
             if let Some(f) = &old {
-                if f == new || base.get(key) == Some(new) {
+                if f == new || (!self.state.switched && base.get(key) == Some(new)) {
                     continue;
                 }
-                if base.get(key) != Some(f) {
+                if self.state.switched || base.get(key) != Some(f) {
                     if matches!(mode, RestoreMode::Overwrite) {
                         println!("Conflict in {s}, backing up local file");
                     } else {
