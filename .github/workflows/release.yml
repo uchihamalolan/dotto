@@ -1,0 +1,100 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check release version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[0].version')
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF_NAME" == "v$version" ]]
+      - run: rustup component add rustfmt clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: sh tests/install.sh
+
+  build:
+    needs: verify
+    strategy:
+      matrix:
+        include:
+          - runner: macos-15
+            platform: macos-arm64
+          - runner: macos-15-intel
+            platform: macos-x86_64
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: cargo build --release --locked
+      - name: Check and name binary
+        run: |
+          target/release/dotto --version
+          cp target/release/dotto dotto-${{ matrix.platform }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dotto-${{ matrix.platform }}
+          path: dotto-${{ matrix.platform }}
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    concurrency: publish-${{ github.ref }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: dotto-*
+          merge-multiple: true
+          path: dist
+      - name: Publish binaries and checksums
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha256sum dotto-{macos,linux}-{arm64,x86_64} > SHA256SUMS
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+              --title "Dotto $GITHUB_REF_NAME" dotto-* SHA256SUMS
+            exit 0
+          fi
+
+          # An older workflow can finish after a newer push.
+          tip=$(gh api "repos/$GH_REPO/commits/main" --jq .sha)
+          if [[ "$tip" != "$GITHUB_SHA" ]]; then
+            echo "Skipping superseded main build"
+            exit 0
+          fi
+          notes="Development build from $GITHUB_SHA.
+
+          Install with \`curl -fsSL https://raw.githubusercontent.com/$GH_REPO/main/install.sh | sh\`"
+          if gh release view dev >/dev/null; then
+            gh api --method PATCH "repos/$GH_REPO/git/refs/tags/dev" -f sha="$GITHUB_SHA" --silent
+            gh release upload dev dotto-* SHA256SUMS --clobber
+            gh release edit dev --notes "$notes"
+          else
+            gh release create dev --target "$GITHUB_SHA" --prerelease \
+              --title "Dotto development build" --notes "$notes" dotto-* SHA256SUMS
+          fi
