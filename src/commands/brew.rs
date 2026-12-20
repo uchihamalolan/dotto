@@ -1,5 +1,14 @@
-use super::*;
-use config::{safe, write};
+use crate::{
+    cli::Packages,
+    config::{App, safe, write},
+    ui,
+};
+use anyhow::{Context, Result, ensure};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    process::Command,
+};
 
 // Recognize literal declarations only. All other lines remain opaque.
 fn declaration(line: &str) -> Option<String> {

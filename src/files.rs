@@ -1,7 +1,13 @@
-use super::*;
+use crate::config::{self, App};
+use anyhow::{Context, Result, ensure};
 use config::{safe, write};
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use std::os::unix::fs::PermissionsExt;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
 use toml_edit::{Array, DocumentMut};
 use walkdir::WalkDir;
 
@@ -109,7 +115,7 @@ pub fn validate(app: &App, s: &str) -> Result<()> {
 fn magic(s: &str) -> bool {
     s.contains(['*', '?', '[', '{'])
 }
-fn normalize(app: &App, s: &str) -> Result<String> {
+pub fn normalize(app: &App, s: &str) -> Result<String> {
     let rel = if Path::new(s).is_absolute() {
         Path::new(s)
             .strip_prefix(&app.home)
@@ -142,8 +148,11 @@ fn entries(doc: &DocumentMut, key: &str) -> Result<Vec<String>> {
     let Some(a) = doc.get("files").and_then(|f| f.get(key)) else {
         return Ok(vec![]);
     };
-    a.as_array()
-        .context("expected array")?
+    patterns_from_array(a.as_array().context("expected array")?)
+}
+
+pub fn patterns_from_array(array: &Array) -> Result<Vec<String>> {
+    array
         .iter()
         .map(|v| Ok(v.as_str().context("expected string")?.into()))
         .collect()
@@ -218,41 +227,26 @@ impl Rules {
         Ok(files)
     }
 }
-pub fn edit(app: &App, mut paths: Vec<String>, add: bool) -> Result<()> {
+pub fn edit_includes(app: &App, edit: impl FnOnce(&mut Array) -> Result<()>) -> Result<()> {
     let p = app.profile().join("dotto.toml");
     let mut doc = String::from_utf8(File::read(&p)?.data)?.parse::<DocumentMut>()?;
-    let old = entries(&doc, "include")?;
-    if paths.is_empty() {
-        paths = ui::select("Files to untrack", &old)?
-    }
     let arr: &mut Array = doc
         .get_mut("files")
         .and_then(|f| f.get_mut("include"))
         .context("missing files.include")?
         .as_array_mut()
         .context("invalid include array")?;
-    for path in paths {
-        let s = normalize(app, &path)?;
-        let idx = arr.iter().position(|v| {
-            v.as_str()
-                .is_some_and(|v| v.trim_end_matches('/') == s.trim_end_matches('/'))
-        });
-        match (add, idx) {
-            (true, None) => {
-                arr.push(&s);
-                println!("Track {s}")
-            }
-            (false, Some(i)) => {
-                arr.remove(i);
-                println!("Untrack {s}")
-            }
-            _ => (),
-        }
-    }
+    edit(arr)?;
     let new = doc.to_string();
     Rules::parse(app, new.as_bytes())?;
     if !app.dry {
         write(&p, new.as_bytes(), 0o600)?
     }
     Ok(())
+}
+pub fn find_include(entries: &Array, path: &str) -> Option<usize> {
+    entries.iter().position(|v| {
+        v.as_str()
+            .is_some_and(|s| s.trim_end_matches('/') == path.trim_end_matches('/'))
+    })
 }

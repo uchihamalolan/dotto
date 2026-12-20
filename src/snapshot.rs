@@ -1,8 +1,13 @@
 //! Read the files in a Git commit, a copied profile, or the current home.
-use super::*;
+use crate::{
+    config::{self, App},
+    files, git,
+};
+use anyhow::{Context, Result, ensure};
 use config::safe;
 use files::{File, Rules, Tree, validate};
 use git::bytes;
+use std::path::Path;
 
 pub const META: [&str; 2] = ["dotto.toml", "Brewfile"];
 

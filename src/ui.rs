@@ -1,7 +1,12 @@
 //! Terminal prompts and patch display.
-use super::*;
+use crate::{files, git};
+use anyhow::{Result, bail, ensure};
 use files::File;
 use std::process::Stdio;
+use std::{
+    io::{self, IsTerminal, Write},
+    process::Command,
+};
 
 pub fn interactive() -> bool {
     io::stdin().is_terminal() && io::stderr().is_terminal()
