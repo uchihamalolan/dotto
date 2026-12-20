@@ -1,16 +1,149 @@
+//! Shared history, comparisons and restore decisions for previews, push and pull.
 use crate::{
-    cli::Action,
-    config::{self, App},
-    files, git, snapshot, ui,
+    config::{App, State, safe},
+    files::{File, Tree},
+    git::{self, git, rev},
+    snapshot::{self, META, initial_tree, rules, tree},
+    ui,
 };
-use anyhow::{Context, Result, ensure};
-use config::safe;
-use files::{File, Tree};
-use git::{bytes, git, rev};
-use snapshot::{META, capture, initial_tree, metadata, rules, tree};
-use std::{collections::BTreeSet, fs, io, path::PathBuf};
+use anyhow::{Result, ensure};
+use std::{collections::BTreeSet, path::PathBuf, rc::Rc};
 
-fn changes(old: &Tree, new: &Tree, label: &str, diff: bool) -> Result<Vec<String>> {
+pub struct History {
+    pub state: State,
+    head: String,
+    pub branch: String,
+    pub target: String,
+    pub ahead: bool,
+    pub base: Rc<Tree>,
+    pub committed: Rc<Tree>,
+    pub remote: Rc<Tree>,
+    seed: Tree,
+}
+
+impl History {
+    pub fn load(app: &App, preview: bool) -> Result<Self> {
+        let repo = &app.repo;
+        let state = if app.dry && !app.state.try_exists()? {
+            State::default()
+        } else {
+            app.baseline()?
+        };
+        let head = rev(repo, "HEAD")?;
+        let branch = git(repo, &["symbolic-ref", "--short", "HEAD"])?;
+        let temp = tempfile::tempdir()?;
+        let (source, target) = if preview || app.dry {
+            let url = git(repo, &["remote", "get-url", "origin"])?;
+            git::clone(&url, temp.path(), true)?;
+            (
+                temp.path(),
+                rev(temp.path(), &format!("refs/heads/{branch}"))?,
+            )
+        } else {
+            git(repo, &["fetch", "--prune", "origin"])?;
+            (
+                repo.as_path(),
+                rev(repo, &format!("refs/remotes/origin/{branch}"))?,
+            )
+        };
+        if !preview && !state.commit.is_empty() {
+            ensure!(!target.is_empty(), "remote branch missing")
+        }
+        let ahead = !preview && git::ahead(repo, source, &head, &target)?;
+
+        // Most runs have a single commit for all three views. Share its file contents.
+        let base = Rc::new(tree(app, repo, &state.commit)?);
+        let committed = if head == state.commit {
+            Rc::clone(&base)
+        } else {
+            Rc::new(tree(app, repo, &head)?)
+        };
+        let remote = if target == head {
+            Rc::clone(&committed)
+        } else if target == state.commit {
+            Rc::clone(&base)
+        } else {
+            Rc::new(tree(app, source, &target)?)
+        };
+        let seed = if committed.is_empty() {
+            initial_tree(app)?
+        } else {
+            Tree::new()
+        };
+        Ok(Self {
+            state,
+            head,
+            branch,
+            target,
+            ahead,
+            base,
+            committed,
+            remote,
+            seed,
+        })
+    }
+
+    pub fn baseline(&self) -> &Tree {
+        if self.committed.is_empty() {
+            &self.seed
+        } else {
+            &self.committed
+        }
+    }
+    fn restore_from(&self) -> &Tree {
+        if self.remote.is_empty() && self.committed.is_empty() {
+            &self.seed
+        } else {
+            &self.remote
+        }
+    }
+    pub fn advance(&self, app: &App) -> Result<()> {
+        if !self.ahead && self.head != self.target && !self.target.is_empty() {
+            git(&app.repo, &["merge", "--ff-only", &self.target])?;
+        }
+        Ok(())
+    }
+
+    pub fn report_pending(&self) {
+        if !self.state.pending.is_empty() {
+            println!("Interrupted pull of {}, retry pull", self.state.pending);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Output {
+    Summary,
+    Patch,
+}
+
+pub fn preview(app: &App, output: Output) -> Result<()> {
+    let history = History::load(app, true)?;
+    let local = snapshot::capture(app, history.baseline())?;
+    let incoming = changes(&history.base, &history.remote, "Incoming", output)?;
+    let changed = changes(&history.committed, &local, "Local", output)?;
+    history.report_pending();
+    let todo = history.plan(app, &local, RestoreMode::Preview)?;
+    if history.head != history.target && history.committed != history.base {
+        changes(
+            &history.base,
+            &history.committed,
+            "Committed locally",
+            output,
+        )?;
+    }
+    if history.state.pending.is_empty()
+        && changed.is_empty()
+        && incoming.is_empty()
+        && todo.is_empty()
+        && history.head == history.target
+    {
+        println!("Up to date")
+    }
+    Ok(())
+}
+
+pub fn changes(old: &Tree, new: &Tree, label: &str, output: Output) -> Result<Vec<String>> {
     let mut changed = vec![];
     for key in old.keys().chain(new.keys()).collect::<BTreeSet<_>>() {
         let a = old.get(key);
@@ -24,7 +157,7 @@ fn changes(old: &Tree, new: &Tree, label: &str, diff: bool) -> Result<Vec<String
                 "modify"
             };
             println!("{label} {kind} {key}");
-            if diff {
+            if matches!(output, Output::Patch) {
                 ui::patch(key, a, b)?
             }
             changed.push(key.clone());
@@ -32,329 +165,93 @@ fn changes(old: &Tree, new: &Tree, label: &str, diff: bool) -> Result<Vec<String
     }
     Ok(changed)
 }
-struct Restore {
-    path: PathBuf,
-    old: Option<File>,
-    new: File,
+
+pub enum RestoreMode {
+    Preview,
+    Ask,
+    Overwrite,
 }
-fn plan(
-    app: &App,
-    base: &Tree,
-    remote: &Tree,
-    local: &Tree,
-    action: &Action,
-) -> Result<Vec<Restore>> {
-    let mut todo = vec![];
-    let mut blocked = false;
-    let preview = matches!(action, Action::Status | Action::Diff);
-    let mut effective = Tree::new();
-    if let Some(config) = remote.get("dotto.toml") {
-        effective.insert("dotto.toml".into(), config.clone());
-    }
-    for key in META {
-        if local.get(key) != base.get(key) && local.get(key) != remote.get(key) {
-            if base.get(key) != remote.get(key) {
-                println!("Conflict in {key}: reconcile pending profile edits before pull");
-                blocked = true
-            }
-            if let Some(f) = local.get(key) {
-                effective.insert(key.into(), f.clone());
+
+pub struct Restore {
+    pub path: PathBuf,
+    pub old: Option<File>,
+    pub new: File,
+}
+impl History {
+    pub fn plan(&self, app: &App, local: &Tree, mode: RestoreMode) -> Result<Vec<Restore>> {
+        let base = &self.base;
+        let remote = self.restore_from();
+        let mut todo = vec![];
+        let mut blocked = false;
+        let preview = matches!(mode, RestoreMode::Preview);
+        let mut effective = Tree::new();
+        if let Some(config) = remote.get("dotto.toml") {
+            effective.insert("dotto.toml".into(), config.clone());
+        }
+        for key in META {
+            if local.get(key) != base.get(key) && local.get(key) != remote.get(key) {
+                if base.get(key) != remote.get(key) {
+                    println!("Conflict in {key}: reconcile pending profile edits before pull");
+                    blocked = true
+                }
+                if let Some(f) = local.get(key) {
+                    effective.insert(key.into(), f.clone());
+                }
             }
         }
-    }
-    if remote.is_empty() {
-        ensure!(preview || !blocked, "unresolved profile changes");
-        return Ok(todo);
-    }
-    let rules = rules(app, &effective)?;
-    for (key, new) in remote {
-        let Some(s) = key.strip_prefix("home/") else {
-            continue;
-        };
-        ensure!(
-            rules.tracks(s) || local.get("dotto.toml") != remote.get("dotto.toml"),
-            "untracked repository path {s}"
-        );
-        if !rules.tracks(s) {
-            continue;
+        if remote.is_empty() {
+            ensure!(preview || !blocked, "unresolved profile changes");
+            return Ok(todo);
         }
-        let path = app.home.join(s);
-        safe(&path)?;
-        let old = if path.try_exists()? {
-            Some(File::read(&path)?)
-        } else {
-            None
-        };
-        if let Some(f) = &old {
-            if f == new || base.get(key) == Some(new) {
+        let rules = rules(app, &effective)?;
+        for (key, new) in remote {
+            let Some(s) = key.strip_prefix("home/") else {
+                continue;
+            };
+            ensure!(
+                rules.tracks(s) || local.get("dotto.toml") != remote.get("dotto.toml"),
+                "untracked repository path {s}"
+            );
+            if !rules.tracks(s) {
                 continue;
             }
-            if base.get(key) != Some(f) {
-                if matches!(action, Action::Pull { overwrite: true }) {
-                    println!("Conflict in {s}, backing up local file");
-                } else {
-                    if preview || app.dry || !ui::interactive() {
-                        println!("Conflict in {s}");
-                        blocked = true;
-                        continue;
-                    }
-                    if !ui::use_remote(s, f, new)? {
-                        continue;
-                    }
-                }
-            }
-        }
-        println!("Restore {s}");
-        todo.push(Restore {
-            path,
-            old,
-            new: new.clone(),
-        });
-    }
-    ensure!(
-        preview || !blocked,
-        "unresolved conflicts, no files restored"
-    );
-    Ok(todo)
-}
-fn restore(todo: Vec<Restore>) -> Result<()> {
-    for Restore { path, old, new } in todo {
-        safe(&path)?;
-        if let Some(f) = old {
-            ensure!(
-                File::read(&path)? == f,
-                "changed during pull: {}",
-                path.display()
-            );
-            for i in 0u64.. {
-                let mut backup = path.as_os_str().to_owned();
-                backup.push(if i == 0 {
-                    ".bak".to_owned()
-                } else {
-                    format!(".bak.{i}")
-                });
-                match fs::hard_link(&path, &backup) {
-                    Ok(()) => break,
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                    Err(e) => return Err(e.into()),
-                }
-            }
-        } else {
-            ensure!(!path.try_exists()?, "file appeared during pull")
-        }
-        new.save(&path)?;
-    }
-    Ok(())
-}
-fn advance(app: &App, head: &str, target: &str) -> Result<()> {
-    if head != target && !target.is_empty() {
-        git(&app.repo, &["merge", "--ff-only", target])?;
-    }
-    Ok(())
-}
-fn publish(app: &App, local: &Tree, changed: &[String], branch: &str) -> Result<()> {
-    let repo = &app.repo;
-    if !changed.is_empty() {
-        let mut paths = vec![];
-        for key in changed {
-            let path = app.profile().join(key);
+            let path = app.home.join(s);
             safe(&path)?;
-            if key.starts_with("home/") {
-                if let Some(file) = local.get(key) {
-                    file.save(&path)?
-                } else if path.try_exists()? {
-                    fs::remove_file(&path)?
+            let old = if path.try_exists()? {
+                Some(File::read(&path)?)
+            } else {
+                None
+            };
+            if let Some(f) = &old {
+                if f == new || base.get(key) == Some(new) {
+                    continue;
+                }
+                if base.get(key) != Some(f) {
+                    if matches!(mode, RestoreMode::Overwrite) {
+                        println!("Conflict in {s}, backing up local file");
+                    } else {
+                        if preview || app.dry || !ui::interactive() {
+                            println!("Conflict in {s}");
+                            blocked = true;
+                            continue;
+                        }
+                        if !ui::use_remote(s, f, new)? {
+                            continue;
+                        }
+                    }
                 }
             }
-            paths.push(format!("{}/{key}", app.prefix()));
+            println!("Restore {s}");
+            todo.push(Restore {
+                path,
+                old,
+                new: new.clone(),
+            });
         }
-        let mut args = vec!["add", "--force", "--all", "--"];
-        args.extend(paths.iter().map(String::as_str));
-        git(repo, &args)?;
-        let msg = format!("Sync {} profile", app.name);
-        let mut args = vec!["commit", "--only", "-m", &msg, "--"];
-        args.extend(paths.iter().map(String::as_str));
-        git(repo, &args)?;
-    }
-    let id = rev(repo, "HEAD")?;
-    ensure!(!id.is_empty(), "nothing to publish");
-    git(
-        repo,
-        &["push", "-u", "origin", &format!("HEAD:refs/heads/{branch}")],
-    )?;
-    app.save(&id, "")?;
-    println!("Published {}", app.name);
-    Ok(())
-}
-pub fn run(app: &App, action: Action) -> Result<()> {
-    let repo = &app.repo;
-    let state = if app.dry && !app.state.try_exists()? {
-        config::State::default()
-    } else {
-        app.baseline()?
-    };
-    let head = rev(repo, "HEAD")?;
-    let branch = git(repo, &["symbolic-ref", "--short", "HEAD"])?;
-    let preview = matches!(action, Action::Status | Action::Diff);
-    let diff = matches!(action, Action::Diff);
-    let temp = tempfile::tempdir()?;
-    let (source, target) = if preview || app.dry {
-        let url = git(repo, &["remote", "get-url", "origin"])?;
-        git::clone(&url, temp.path(), true)?;
-        (
-            temp.path(),
-            rev(temp.path(), &format!("refs/heads/{branch}"))?,
-        )
-    } else {
-        git(repo, &["fetch", "--prune", "origin"])?;
-        (
-            repo.as_path(),
-            rev(repo, &format!("refs/remotes/origin/{branch}"))?,
-        )
-    };
-    let base = tree(app, repo, &state.commit)?;
-    let head_tree;
-    let h = if head == state.commit {
-        &base
-    } else {
-        head_tree = tree(app, repo, &head)?;
-        &head_tree
-    };
-    let remote_tree;
-    let remote = if target == head {
-        h
-    } else if target == state.commit {
-        &base
-    } else {
-        remote_tree = tree(app, source, &target)?;
-        &remote_tree
-    };
-    let seed = if h.is_empty() {
-        initial_tree(app)?
-    } else {
-        Tree::new()
-    };
-    let baseline = if h.is_empty() { &seed } else { h };
-    let restore_from = if remote.is_empty() && h.is_empty() {
-        &seed
-    } else {
-        remote
-    };
-    let local = if matches!(action, Action::Pull { .. }) {
-        metadata(app)?
-    } else {
-        capture(app, baseline)?
-    };
-    let incoming = changes(&base, remote, "Incoming", diff)?;
-    let changed = if matches!(action, Action::Pull { .. }) {
-        vec![]
-    } else {
-        changes(h, &local, "Local", diff)?
-    };
-    if !state.pending.is_empty() {
-        println!("Interrupted pull of {}, retry pull", state.pending);
-    }
-    if preview {
-        let todo = plan(app, &base, restore_from, &local, &action)?;
-        if head != target && h != &base {
-            changes(&base, h, "Committed locally", diff)?;
-        }
-        if state.pending.is_empty()
-            && changed.is_empty()
-            && incoming.is_empty()
-            && todo.is_empty()
-            && head == target
-        {
-            println!("Up to date")
-        }
-        return Ok(());
-    }
-    if !state.commit.is_empty() {
-        ensure!(!target.is_empty(), "remote branch missing")
-    }
-    let ahead = if head.is_empty() || head == target {
-        false
-    } else if target.is_empty() {
-        true
-    } else {
-        let graph = if app.dry && !rev(repo, &format!("{target}^{{commit}}"))?.is_empty() {
-            repo
-        } else {
-            source
-        };
-        let common = git(graph, &["merge-base", &head, &target])
-            .context("cannot fast-forward repository")?;
         ensure!(
-            common == head || common == target,
-            "diverged Git history, reconcile repository before syncing"
+            preview || !blocked,
+            "unresolved conflicts, no files restored"
         );
-        common == target
-    };
-    if matches!(action, Action::Push) {
-        ensure!(state.pending.is_empty(), "finish interrupted pull first");
-        ensure!(incoming.is_empty(), "incoming profile changes, pull first");
-        // Protect edits in the managed checkout, including work left by a failed commit.
-        for key in &changed {
-            let path = app.profile().join(key);
-            safe(&path)?;
-            if key.starts_with("home/") && path.try_exists()? {
-                let existing = File::read(&path)?;
-                ensure!(
-                    baseline.get(key) == Some(&existing) || local.get(key) == Some(&existing),
-                    "pending edit in checkout: {key}"
-                );
-            }
-        }
-        // Refuse to replace a different staged version of a managed file.
-        let staged = bytes(
-            repo,
-            &["diff", "--cached", "--name-only", "-z", "--", &app.prefix()],
-        )?;
-        for path in std::str::from_utf8(&staged)?.split_terminator('\0') {
-            let key = path
-                .strip_prefix(&format!("{}/", app.prefix()))
-                .context("invalid staged path")?;
-            if changed.iter().any(|s| s == key) {
-                ensure!(
-                    git(repo, &["diff", "--name-only", "--", path])?.is_empty(),
-                    "conflicting staged change: {path}"
-                );
-            }
-        }
-        if app.dry {
-            return Ok(());
-        }
-        if !ahead {
-            advance(app, &head, &target)?
-        }
-        publish(app, &local, &changed, &branch)
-    } else {
-        ensure!(!ahead, "unpublished commit, retry push first");
-        let todo = plan(app, &base, restore_from, &local, &action)?;
-        if app.dry {
-            return Ok(());
-        }
-        app.save(&state.commit, &target)?;
-        // Git's fast-forward can retain a staged version identical to the target.
-        for name in META {
-            if local.get(name) == remote.get(name) && h.get(name) != remote.get(name) {
-                let path = format!("{}/{name}", app.prefix());
-                ensure!(
-                    git(repo, &["diff", "--cached", "--name-only", "--", &path])?.is_empty()
-                        || git(
-                            repo,
-                            &["diff", "--cached", "--name-only", &target, "--", &path]
-                        )?
-                        .is_empty(),
-                    "conflicting staged change: {path}"
-                );
-                git(repo, &["add", "--force", "--all", "--", &path])?;
-            }
-        }
-        advance(app, &head, &target)?;
-        restore(todo)?;
-        app.save(&target, "")?;
-        println!("Pulled {}", app.name);
-        Ok(())
+        Ok(todo)
     }
 }

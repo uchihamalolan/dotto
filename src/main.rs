@@ -32,6 +32,9 @@ fn main() -> Result<()> {
         Action::Add { paths } => commands::add::run(&app, paths),
         Action::Remove { paths } => commands::remove::run(&app, paths),
         Action::Brew { action } => commands::brew::run(&app, action),
-        action => sync::run(&app, action),
+        Action::Status => commands::status::run(&app),
+        Action::Diff => commands::diff::run(&app),
+        Action::Push => commands::push::run(&app),
+        Action::Pull { overwrite } => commands::pull::run(&app, overwrite),
     }
 }

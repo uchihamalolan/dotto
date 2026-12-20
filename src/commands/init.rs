@@ -1,7 +1,6 @@
 use crate::{
-    cli::Action,
     config::{App, safe, valid, write},
-    git, sync, ui,
+    git, ui,
 };
 use anyhow::{Result, bail, ensure};
 use std::{fs, path::Path};
@@ -141,7 +140,7 @@ pub fn run(
         )?;
     }
     if pull || ui::interactive() && ui::confirm("Restore files?")? {
-        sync::run(app, Action::Pull { overwrite: false })?
+        super::pull::run(app, false)?
     }
     Ok(())
 }

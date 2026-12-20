@@ -1,4 +1,4 @@
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use std::{env, path::Path, process::Command};
 
 pub fn command(root: &Path) -> Command {
@@ -54,4 +54,27 @@ pub fn clone(url: &str, path: &Path, bare: bool) -> Result<()> {
         String::from_utf8_lossy(&o.stderr)
     );
     Ok(())
+}
+
+/// Check that one branch can fast-forward to the other, including unborn branches.
+pub fn ahead(repo: &Path, source: &Path, head: &str, target: &str) -> Result<bool> {
+    if head.is_empty() || head == target {
+        return Ok(false);
+    }
+    if target.is_empty() {
+        return Ok(true);
+    }
+    // A dry run fetches into a temporary clone. Only the local repo has unpublished commits.
+    let graph = if source != repo && !rev(repo, &format!("{target}^{{commit}}"))?.is_empty() {
+        repo
+    } else {
+        source
+    };
+    let common =
+        git(graph, &["merge-base", head, target]).context("cannot fast-forward repository")?;
+    ensure!(
+        common == head || common == target,
+        "diverged Git history, reconcile repository before syncing"
+    );
+    Ok(common == target)
 }
