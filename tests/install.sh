@@ -58,6 +58,12 @@ check_install() {
 }
 check_install Darwin arm64 macos-arm64
 grep -q "latest stable" "$work/progress"
+test ! -e "$HOME/.zprofile"
+printf '%s\n' 'export PATH="$HOME/.local/bin:$PATH"' > "$work/profile"
+cp "$work/profile" "$HOME/.zprofile"
+printf 'old binary\n' > "$HOME/.local/bin/dotto"
+check_install Darwin arm64 macos-arm64
+cmp "$work/profile" "$HOME/.zprofile"
 export DOTTO_VERSION=dev
 check_install Darwin x86_64 macos-x86_64
 export DOTTO_INSTALL_DIR="$HOME/custom bin" DOTTO_VERSION=v0.1.0

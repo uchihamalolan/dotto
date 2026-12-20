@@ -16,22 +16,22 @@ on macOS or Linux with curl and either `shasum` or `sha256sum`.
 
 ```sh
 curl -fL --progress-bar --connect-timeout 15 --max-time 30 https://raw.githubusercontent.com/uchihamalolan/dotto/main/install.sh | sh
-export PATH="$HOME/.local/bin:$PATH"
-dotto --version
+"$HOME/.local/bin/dotto" --version
 ```
 
 The [installer](install.sh) downloads the binary for your platform, checks its
 SHA-256 against the release's `SHA256SUMS`, and installs it in `~/.local/bin`.
-It never uses sudo or edits your shell configuration. If needed, add the
-`export` line to your shell profile. Rerun the command to update. To remove
-the default installation, delete `~/.local/bin/dotto`.
+Rerun the same curl command to upgrade. The installer replaces the binary
+only after verification. It never uses sudo or edits shell profiles.
+You manage your own PATH. Include `~/.local/bin` to run `dotto` by name.
+To uninstall, delete `~/.local/bin/dotto`.
 
 For a specific [published release](https://github.com/uchihamalolan/dotto/releases),
-replace `v0.1.0` below with its tag. You can inspect the script before running it.
+replace `v0.1.1` below with its tag. You can inspect the script before running it.
 
 ```sh
 curl -fL --progress-bar --connect-timeout 15 --max-time 30 https://raw.githubusercontent.com/uchihamalolan/dotto/main/install.sh -o dotto-install.sh
-DOTTO_VERSION=v0.1.0 DOTTO_INSTALL_DIR="$HOME/.local/bin" sh dotto-install.sh
+DOTTO_VERSION=v0.1.1 DOTTO_INSTALL_DIR="$HOME/.local/bin" sh dotto-install.sh
 ```
 
 To try the rolling development build, use `DOTTO_VERSION=dev sh dotto-install.sh`.
@@ -186,11 +186,11 @@ to write repository contents and update the `dev` tag and release assets.
 
 To publish a permanent release, commit the desired version in `Cargo.toml`
 and update `Cargo.lock`. Push a matching tag on that commit. For example,
-for version `0.1.0` run the following commands once.
+for version `0.1.1` run the following commands once.
 
 ```sh
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.1.1
+git push origin v0.1.1
 ```
 
 The workflow rejects tags that do not match the package version. Each release
