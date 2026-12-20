@@ -27,11 +27,11 @@ You manage your own PATH. Include `~/.local/bin` to run `dotto` by name.
 To uninstall, delete `~/.local/bin/dotto`.
 
 For a specific [published release](https://github.com/uchihamalolan/dotto/releases),
-replace `v0.1.1` below with its tag. You can inspect the script before running it.
+replace `v0.2.0` below with its tag. You can inspect the script before running it.
 
 ```sh
 curl -fL --progress-bar --connect-timeout 15 --max-time 30 https://raw.githubusercontent.com/uchihamalolan/dotto/main/install.sh -o dotto-install.sh
-DOTTO_VERSION=v0.1.1 DOTTO_INSTALL_DIR="$HOME/.local/bin" sh dotto-install.sh
+DOTTO_VERSION=v0.2.0 DOTTO_INSTALL_DIR="$HOME/.local/bin" sh dotto-install.sh
 ```
 
 To try the rolling development build, use `DOTTO_VERSION=dev sh dotto-install.sh`.
@@ -221,11 +221,11 @@ to write repository contents and update the `dev` tag and release assets.
 
 To publish a permanent release, commit the desired version in `Cargo.toml`
 and update `Cargo.lock`. Push a matching tag on that commit. For example,
-for version `0.1.1` run the following commands once.
+for version `0.2.0` run the following commands once.
 
 ```sh
-git tag v0.1.1
-git push origin v0.1.1
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
 The workflow rejects tags that do not match the package version. Each release
