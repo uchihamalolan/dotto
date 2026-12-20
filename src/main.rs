@@ -3,7 +3,9 @@ mod brew;
 mod config;
 mod files;
 mod git;
+mod snapshot;
 mod sync;
+mod ui;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use config::App;
@@ -72,22 +74,6 @@ enum Packages {
         all: bool,
         packages: Vec<String>,
     },
-}
-fn interactive() -> bool {
-    io::stdin().is_terminal() && io::stderr().is_terminal()
-}
-fn select(items: &[String]) -> Result<Vec<String>> {
-    if items.is_empty() {
-        return Ok(vec![]);
-    }
-    ensure!(interactive(), "specify entries in non-interactive mode");
-    Ok(dialoguer::MultiSelect::new()
-        .with_prompt("Choose entries")
-        .items(items)
-        .interact()?
-        .into_iter()
-        .map(|i| items[i].clone())
-        .collect())
 }
 fn main() -> Result<()> {
     let cli = Cli::parse();

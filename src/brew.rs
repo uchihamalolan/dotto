@@ -1,6 +1,5 @@
 use super::*;
 use config::{safe, write};
-use dialoguer::Confirm;
 
 // Recognize literal declarations only. All other lines remain opaque.
 fn declaration(line: &str) -> Option<String> {
@@ -75,7 +74,8 @@ pub fn run(app: &App, action: Option<Packages>) -> Result<()> {
         Some(Packages::Add { all, mut packages }) => {
             let installed = inventory()?;
             if !all && packages.is_empty() {
-                packages = select(
+                packages = ui::select(
+                    "Packages to track",
                     &installed
                         .keys()
                         .filter(|k| !tracked.contains(*k))
@@ -105,18 +105,16 @@ pub fn run(app: &App, action: Option<Packages>) -> Result<()> {
             if app.dry || text.is_empty() {
                 return Ok(());
             }
-            ensure!(interactive(), "confirmation requires a terminal");
-            if Confirm::new()
-                .with_prompt("Clear the entire Brewfile?")
-                .default(false)
-                .interact()?
-            {
+            if ui::confirm("Clear the entire Brewfile?")? {
                 text.clear()
             }
         }
         Some(Packages::Remove { mut packages, .. }) => {
             if packages.is_empty() {
-                packages = select(&tracked.into_iter().collect::<Vec<_>>())?
+                packages = ui::select(
+                    "Packages to untrack",
+                    &tracked.into_iter().collect::<Vec<_>>(),
+                )?
             }
             text = text
                 .split_inclusive('\n')

@@ -1,6 +1,5 @@
 use super::*;
 use config::{safe, valid, write};
-use dialoguer::{Confirm, Input, Select};
 
 pub fn command(root: &Path) -> Command {
     let mut c = Command::new("git");
@@ -136,7 +135,7 @@ pub fn init(
             }
         }
         names.sort();
-        let ask = profile.is_none() && interactive();
+        let ask = profile.is_none() && ui::interactive();
         app.name = if let Some(n) = profile {
             n
         } else if names.is_empty() {
@@ -144,20 +143,12 @@ pub fn init(
         } else if ask {
             let mut choices = names.clone();
             choices.push("Create profile".into());
-            let i = Select::new()
-                .with_prompt("Profile")
-                .items(&choices)
-                .default(0)
-                .interact()?;
+            let i = ui::pick("Profile", &choices)?;
             if i == names.len() {
-                if Confirm::new()
-                    .with_prompt("Copy existing profile?")
-                    .default(false)
-                    .interact()?
-                {
-                    copy = Some(names[Select::new().items(&names).interact()?].clone())
+                if ui::confirm("Copy existing profile?")? {
+                    copy = Some(names[ui::pick("Copy from", &names)?].clone())
                 }
-                Input::new().with_prompt("New profile").interact_text()?
+                ui::profile_name()?
             } else {
                 names[i].clone()
             }
@@ -198,13 +189,7 @@ pub fn init(
             0o600,
         )?;
     }
-    if pull
-        || interactive()
-            && Confirm::new()
-                .with_prompt("Restore files?")
-                .default(false)
-                .interact()?
-    {
+    if pull || ui::interactive() && ui::confirm("Restore files?")? {
         sync::run(app, Action::Pull { overwrite: false })?
     }
     Ok(())

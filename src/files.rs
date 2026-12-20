@@ -223,7 +223,7 @@ pub fn edit(app: &App, mut paths: Vec<String>, add: bool) -> Result<()> {
     let mut doc = String::from_utf8(File::read(&p)?.data)?.parse::<DocumentMut>()?;
     let old = entries(&doc, "include")?;
     if paths.is_empty() {
-        paths = select(&old)?
+        paths = ui::select("Files to untrack", &old)?
     }
     let arr: &mut Array = doc
         .get_mut("files")
