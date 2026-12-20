@@ -153,6 +153,11 @@ preserves existing options and comments. Clearing the entire Brewfile requires
 terminal confirmation. Push publishes the saved Brewfile without refreshing it.
 Dotto never executes the Brewfile or installs or removes packages.
 
+Try `dotto brew add --dry-run` to preview a selection. Type to filter, move
+with ↑/↓ and press Space to toggle a package. → replaces your selection with
+all matching packages. ← clears the entire selection. Press Enter to accept
+or Esc to cancel. Set `NO_COLOR=1` for plain prompts.
+
 ## Storage
 
 | Default path | Purpose |

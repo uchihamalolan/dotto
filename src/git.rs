@@ -1,5 +1,10 @@
 use anyhow::{Context, Result, bail, ensure};
-use std::{env, path::Path, process::Command};
+use std::{
+    env,
+    io::{BufRead, BufReader, Read, Write},
+    path::Path,
+    process::{Command, Stdio},
+};
 
 pub fn command(root: &Path) -> Command {
     let mut c = Command::new("git");
@@ -77,4 +82,77 @@ pub fn ahead(repo: &Path, source: &Path, head: &str, target: &str) -> Result<boo
         "diverged Git history, reconcile repository before syncing"
     );
     Ok(common == target)
+}
+
+/// Send one request at a time so neither pipe can fill while we write.
+pub fn blobs<'a>(root: &Path, ids: impl ExactSizeIterator<Item = &'a str>) -> Result<Vec<Vec<u8>>> {
+    if ids.len() == 0 {
+        return Ok(Vec::new());
+    }
+    let mut child = command(root)
+        .args(["cat-file", "--batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let result = (|| -> Result<Vec<_>> {
+        let mut input = child.stdin.take().context("missing git stdin")?;
+        let mut output = BufReader::new(child.stdout.take().context("missing git stdout")?);
+        ids.map(|id| {
+            writeln!(input, "{id}")?;
+            read_blob(&mut output, id)
+        })
+        .collect()
+    })();
+    // Close both pipes before waiting, including on malformed or truncated output.
+    let status = child.wait()?;
+    let data = result.context("reading git cat-file --batch")?;
+    ensure!(status.success(), "git cat-file failed: {status}");
+    Ok(data)
+}
+
+fn read_blob(output: &mut impl BufRead, id: &str) -> Result<Vec<u8>> {
+    let mut header = String::new();
+    output.read_line(&mut header)?;
+    let mut fields = header.split_whitespace();
+    ensure!(
+        fields.next() == Some(id) && fields.next() == Some("blob"),
+        "expected Git blob {id}"
+    );
+    let size: u64 = fields.next().context("missing blob size")?.parse()?;
+    ensure!(fields.next().is_none(), "invalid blob header");
+    let mut data = Vec::new();
+    output.take(size).read_to_end(&mut data)?;
+    ensure!(data.len() as u64 == size, "truncated Git blob {id}");
+    let mut end = [0];
+    output.read_exact(&mut end)?;
+    ensure!(end[0] == b'\n', "invalid blob terminator");
+    Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_preserves_binary_and_empty_blobs() -> Result<()> {
+        let mut stream = &b"a blob 4\n\0\n\xffx\nb blob 0\n\n"[..];
+        assert_eq!(read_blob(&mut stream, "a")?, b"\0\n\xffx");
+        assert!(read_blob(&mut stream, "b")?.is_empty());
+        assert!(stream.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn batch_rejects_invalid_responses() {
+        for response in [
+            "a missing\n",
+            "b blob 0\n\n",
+            "a tree 0\n\n",
+            "a blob 5\nx",
+            "a blob 1\nx!",
+            "a blob 0\n",
+        ] {
+            assert!(read_blob(&mut response.as_bytes(), "a").is_err());
+        }
+    }
 }

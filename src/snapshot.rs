@@ -18,6 +18,7 @@ pub fn tree(app: &App, repo: &Path, commit: &str) -> Result<Tree> {
     }
     let prefix = format!("{}/", app.prefix());
     let listing = bytes(repo, &["ls-tree", "-rz", commit, "--", &prefix])?;
+    let mut entries = Vec::new();
     for row in std::str::from_utf8(&listing)?.split_terminator('\0') {
         let (info, path) = row.split_once('\t').context("invalid git tree")?;
         let name = path.strip_prefix(&prefix).context("invalid profile")?;
@@ -29,14 +30,11 @@ pub fn tree(app: &App, repo: &Path, commit: &str) -> Result<Tree> {
         }
         let mode = info.split_whitespace().next().unwrap_or("");
         ensure!(matches!(mode, "100644" | "100755"), "unsafe entry {name}");
-        let data = bytes(
-            repo,
-            &[
-                "cat-file",
-                "blob",
-                info.split_whitespace().last().context("invalid object")?,
-            ],
-        )?;
+        let id = info.split_whitespace().last().context("invalid object")?;
+        entries.push((name, mode, id));
+    }
+    let blobs = git::blobs(repo, entries.iter().map(|entry| entry.2))?;
+    for ((name, mode, _), data) in entries.into_iter().zip(blobs) {
         map.insert(
             name.into(),
             File {

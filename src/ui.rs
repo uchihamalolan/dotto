@@ -2,11 +2,35 @@
 use crate::{files, git};
 use anyhow::{Result, bail, ensure};
 use files::File;
+use inquire::ui::{Attributes, Color, RenderConfig, StyleSheet, Styled};
+use inquire::{Confirm, MultiSelect, Select, Text};
 use std::process::Stdio;
 use std::{
     io::{self, IsTerminal, Write},
     process::Command,
 };
+
+fn theme() -> RenderConfig<'static> {
+    if std::env::var_os("NO_COLOR").is_some() {
+        return RenderConfig::empty();
+    }
+    let accent = StyleSheet::new().with_fg(Color::LightCyan);
+    let success = StyleSheet::new().with_fg(Color::LightGreen);
+    RenderConfig {
+        prompt_prefix: Styled::new("◆").with_style_sheet(accent),
+        prompt: StyleSheet::new().with_attr(Attributes::BOLD),
+        highlighted_option_prefix: Styled::new("❯").with_style_sheet(accent),
+        selected_option: Some(accent.with_attr(Attributes::BOLD)),
+        selected_checkbox: Styled::new("●").with_style_sheet(success),
+        unselected_checkbox: Styled::new("○").with_fg(Color::DarkGrey),
+        scroll_up_prefix: Styled::new("↑"),
+        scroll_down_prefix: Styled::new("↓"),
+        answered_prompt_prefix: Styled::new("✓").with_style_sheet(success),
+        answer: success,
+        help_message: StyleSheet::new().with_fg(Color::DarkGrey),
+        ..RenderConfig::default_colored()
+    }
+}
 
 pub fn interactive() -> bool {
     io::stdin().is_terminal() && io::stderr().is_terminal()
@@ -14,19 +38,26 @@ pub fn interactive() -> bool {
 
 pub fn confirm(prompt: &str) -> Result<bool> {
     ensure!(interactive(), "confirmation requires a terminal");
-    Ok(cliclack::confirm(prompt).initial_value(false).interact()?)
+    Ok(Confirm::new(prompt)
+        .with_render_config(theme())
+        .with_default(false)
+        .prompt()?)
 }
 
 pub fn profile_name() -> Result<String> {
-    Ok(cliclack::input("New profile").interact()?)
+    Ok(Text::new("New profile")
+        .with_render_config(theme())
+        .with_placeholder("e.g. macos")
+        .prompt()?)
 }
 
 pub fn pick(prompt: &str, items: &[String]) -> Result<usize> {
-    let mut menu = cliclack::select(prompt);
-    for (index, label) in items.iter().enumerate() {
-        menu = menu.item(index, label, "");
-    }
-    Ok(menu.interact()?)
+    Ok(Select::new(prompt, items.to_vec())
+        .with_render_config(theme())
+        .with_help_message("↑↓ Move · Type to filter · Enter Select · Esc Cancel")
+        .with_page_size(10)
+        .raw_prompt()?
+        .index)
 }
 
 pub fn select(prompt: &str, items: &[String]) -> Result<Vec<String>> {
@@ -34,33 +65,30 @@ pub fn select(prompt: &str, items: &[String]) -> Result<Vec<String>> {
         return Ok(vec![]);
     }
     ensure!(interactive(), "specify entries in non-interactive mode");
-    let mut menu = cliclack::multiselect(prompt).required(false);
-    for label in items {
-        menu = menu.item(label.clone(), label, "");
-    }
-    Ok(menu.interact()?)
+    Ok(MultiSelect::new(prompt, items.to_vec())
+        .with_render_config(theme())
+        .with_formatter(&|items| format!("{} selected", items.len()))
+        .with_page_size(10)
+        .with_help_message(
+            "↑↓ Move · Space Toggle · → All · ← Clear · Type to filter · Enter OK · Esc Quit",
+        )
+        .prompt()?)
 }
 
 pub fn use_remote(name: &str, local: &File, remote: &File) -> Result<bool> {
-    #[derive(Clone, PartialEq, Eq)]
-    enum Choice {
-        Diff,
-        Local,
-        Remote,
-        Abort,
-    }
+    let items = [
+        "Show diff",
+        "Keep local",
+        "Use remote (back up local file)",
+        "Abort",
+    ]
+    .map(String::from);
     loop {
-        match cliclack::select(format!("Conflict in {name}"))
-            .item(Choice::Diff, "Show diff", "")
-            .item(Choice::Local, "Keep local", "")
-            .item(Choice::Remote, "Use remote", "back up local file")
-            .item(Choice::Abort, "Abort", "")
-            .interact()?
-        {
-            Choice::Diff => patch(name, Some(local), Some(remote))?,
-            Choice::Local => return Ok(false),
-            Choice::Remote => return Ok(true),
-            Choice::Abort => bail!("aborted"),
+        match pick(&format!("Conflict in {name}"), &items)? {
+            0 => patch(name, Some(local), Some(remote))?,
+            1 => return Ok(false),
+            2 => return Ok(true),
+            _ => bail!("aborted"),
         }
     }
 }
