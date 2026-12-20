@@ -93,7 +93,7 @@ jobs:
           fi
           notes="Development build from $GITHUB_SHA.
 
-          Install with \`curl -fsSL https://raw.githubusercontent.com/$GH_REPO/main/install.sh | sh\`"
+          Install with \`curl -fL --progress-bar --connect-timeout 15 --max-time 30 https://raw.githubusercontent.com/$GH_REPO/main/install.sh | DOTTO_VERSION=dev sh\`"
           if gh release view dev >/dev/null; then
             gh api --method PATCH "repos/$GH_REPO/git/refs/tags/dev" -f sha="$GITHUB_SHA" --silent
             gh release upload dev dotto-* SHA256SUMS --clobber

@@ -11,12 +11,11 @@ on your PATH.
 
 ### Download a binary
 
-After the first successful build on `main`, install the
-[development release](https://github.com/uchihamalolan/dotto/releases/tag/dev)
+Install the [latest stable release](https://github.com/uchihamalolan/dotto/releases/latest)
 on macOS or Linux with curl and either `shasum` or `sha256sum`.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/uchihamalolan/dotto/main/install.sh | sh
+curl -fL --progress-bar --connect-timeout 15 --max-time 30 https://raw.githubusercontent.com/uchihamalolan/dotto/main/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
 dotto --version
 ```
@@ -31,9 +30,13 @@ For a specific [published release](https://github.com/uchihamalolan/dotto/releas
 replace `v0.1.0` below with its tag. You can inspect the script before running it.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/uchihamalolan/dotto/v0.1.0/install.sh -o dotto-install.sh
+curl -fL --progress-bar --connect-timeout 15 --max-time 30 https://raw.githubusercontent.com/uchihamalolan/dotto/main/install.sh -o dotto-install.sh
 DOTTO_VERSION=v0.1.0 DOTTO_INSTALL_DIR="$HOME/.local/bin" sh dotto-install.sh
 ```
+
+To try the rolling development build, use `DOTTO_VERSION=dev sh dotto-install.sh`.
+The installer allows 15 seconds to connect and 90 seconds per download.
+A failed download or checksum mismatch leaves any existing binary in place.
 
 For manual installation, download your asset and `SHA256SUMS` from the same
 release. Compare the file's SHA-256 digest with its entry, then install the
